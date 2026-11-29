@@ -1,5 +1,6 @@
-import {contentQuantity} from "@/lib/content-quantity";
 "use client";
+
+import {contentQuantity} from "@/lib/content-quantity";
 import {TextImage} from "@/components/media/text-image";
 import { GroupShareTargets } from "@/components/chat/group-share-targets";
 
