@@ -4,6 +4,15 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const checks=[
+  "check-ytb-card-events.cjs",
+  "check-ytb-shared.cjs",
+  "check-ytb-engagement.cjs",
+  "check-youtube-runtime.cjs",
+  "check-memory-bounded.cjs",
+  "check-live-memory-sync.cjs",
+  "check-chat-memory-commit.cjs",
+  "check-contact-introduction.cjs",
+  "check-minimax-voices.cjs",
   "check-1102-followup.cjs",
   "check-1102-persistence.cjs",
   "check-android-runtime.cjs",
@@ -11,6 +20,7 @@ const checks=[
   "check-app-back.cjs",
   "check-browser-009.cjs",
   "check-chat-kakao-grouping.cjs",
+  "check-chat-image-batch-edit.cjs",
   "check-chat-presentation.cjs",
   "check-checkphone-worldbook-scope.cjs",
   "check-cross-app-memory.cjs",
@@ -32,6 +42,7 @@ const checks=[
   "check-memory-media-revision.cjs",
   "check-memory-raw-retention.cjs",
   "check-memory-save.cjs",
+  "check-mcp-auth-headers.cjs",
   "check-music-card-data.cjs",
   "check-music-group-share.cjs",
   "check-music-island.cjs",
@@ -40,6 +51,8 @@ const checks=[
   "check-netflix-summary-template.cjs",
   "check-netflix.cjs",
   "check-offline-empty-retry.cjs",
+  "check-offline-current-input.cjs",
+  "check-online-current-input.cjs",
   "check-offline-reply-versions-ui.cjs",
   "check-offline-reply-versions.cjs",
   "check-offline-speech-scenes.cjs",
@@ -60,6 +73,7 @@ const checks=[
   "check-wallet-reset-fixed.cjs",
   "check-wallet-tools-ui.cjs",
   "check-weverse-navigation-audit.cjs",
+  "check-web-http-api.cjs",
   "check-worldline-event-time.cjs",
   "check-worldline-shared.cjs"
 ];

@@ -7,7 +7,18 @@ type ActorRecall = {id:string; entries: readonly MemoryEntry[]};
 type Coverage = {auto: Map<string, Set<string>>; manual: Map<string, Set<string>>};
 function coverage(entries: readonly MemoryEntry[]): Coverage {
     const result: Coverage = {auto:new Map(),manual:new Map()};
-    for (const entry of entries) {
+    const completeGroups=new Map<string,{parts:Set<number>;total:number;raw:unknown;entry:MemoryEntry}>();
+    for(const entry of entries){
+        if(entry.metadata?.sourceRevoked)continue;
+        const records=[entry.metadata?.splitCoverage,...(Array.isArray(entry.metadata?.splitCoverages)?entry.metadata.splitCoverages:[])] as ({group:string;part:number;total:number;rawCoverage:unknown;manualSelection?:boolean}|undefined)[];
+        for(const c of records){if(!c||typeof c.group!=="string"||!Number.isInteger(c.part)||!Number.isInteger(c.total)||c.part<0||c.part>=c.total)continue;
+          const manual=c.manualSelection??!!entry.metadata?.manualSelection,key=JSON.stringify([c.group,manual,c.total,c.rawCoverage]);
+          const g=completeGroups.get(key)||{parts:new Set<number>(),total:c.total,raw:c.rawCoverage,entry:{...entry,metadata:{...entry.metadata,manualSelection:manual}}};
+          g.parts.add(c.part);completeGroups.set(key,g);
+        }
+    }
+    const covered:MemoryEntry[]=[...entries,...[...completeGroups.values()].filter(g=>g.parts.size===g.total).map(g=>({...g.entry,metadata:{...g.entry.metadata,rawCoverage:g.raw}}))];
+    for (const entry of covered) {
         if (entry.type !== "long_term" || entry.metadata?.sourceRevoked) continue;
         const rows = entry.metadata?.rawCoverage;
         if (!rows || typeof rows !== "object" || Array.isArray(rows)) continue;
@@ -39,7 +50,7 @@ function newestWindow(records: RawItem[], eligible: boolean[], limit: number): S
 }
 /** Only omit a raw item when the exact revision is covered by a summary actually recalled
  * for every actor who knew that item. No deletions, network calls, or guessing legacy provenance. */
-export function pruneSummarizedRaw(items: UnifiedRecentItem[], history: ChatMessage[], recalls: ActorRecall[], config: MemoryConfig, appId: string): UnifiedRecentItem[] {
+export function pruneSummarizedRaw(items: UnifiedRecentItem[], history: ChatMessage[], recalls: ActorRecall[], config: MemoryConfig, appId: string, protectedOnlineInputIds?: ReadonlySet<string>): UnifiedRecentItem[] {
     if (!items.length || !recalls.length) return items;
     const actors=recalls.map(r=>r.id), maps=new Map(recalls.map(r=>[r.id,coverage(r.entries)]));
     const lastHistory = [...items].reverse().find(i=>i.kind==="history");
@@ -48,7 +59,7 @@ export function pruneSummarizedRaw(items: UnifiedRecentItem[], history: ChatMess
         const m=history[item.historyIndex];
         const isChat=appId==="chat"||appId==="group_chat";
         return {key:isChat&&m?(appId==="group_chat"?`chat:group:${m.sessionId}:${m.id}`:`chat:direct::${m.id}`):undefined,version:m?chatMemoryRawVersion(m):undefined,
-          daily:isChat,stream:m?`chat:${m.sessionId}`:undefined,side:m?.role,units:1,actors,protected:item===lastHistory||!m||m.role==="system"||Boolean(m.mediaType?.startsWith('tool_')||m.nativeToolResult)};
+          daily:isChat,stream:m?`chat:${m.sessionId}`:undefined,side:m?.role,units:1,actors,protected:item===lastHistory||!m||protectedOnlineInputIds?.has(m.id)||m.role==="system"||Boolean(m.mediaType?.startsWith('tool_')||m.nativeToolResult)};
     });
     const has=(r:RawItem,mode:"auto"|"manual")=>!!r.key&&!!r.version&&r.actors.length>0&&r.actors.every(id=>maps.get(id)?.[mode].get(r.key!)?.has(r.version!));
     const auto=rows.map(r=>has(r,"auto")), manual=rows.map(r=>has(r,"manual"));

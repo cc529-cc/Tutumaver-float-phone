@@ -1,6 +1,6 @@
-import { loadNetflixProjectionEntries, netflixPausedContext } from './netflix-storage';
 import {dialogueUnits,type RawDialogueRow,type RawMemoryProjection} from './raw-memory-dialogue';
 import { chatMemoryRawVersion, memoryRawVersion, memoryEventVersion, timelineEntryKey, isAutomaticMemoryEvent } from "./memory-classification";
+import { loadNetflixProjectionEntries, netflixPausedContext } from './netflix-storage';
 import { chatGiftSourceLabel } from "./chat-gift-label";
 import { contactIntroductionEntries } from "./contact-introduction";
 import {loadCity,cityEntries} from './icity-store';
@@ -24,18 +24,17 @@ import type { MemoryConfig } from "./memory-types";
 import { estimateTokens } from "./token-counter";
 import { loadStoryProjectionEntries } from "./story-storage";
 import { buildTwoLevelMomentThreads } from "./moments-comment-threading";
-import { loadVnProjectionEntries } from "./vn-storage";
 import { loadMapProjectionEntries, loadMapSharedProjectionEntries } from "./map-storage";
 import { loadGameProjectionEntries } from "./game-storage";
 import { loadDiaryEntries } from "./diary-entry-storage";
 import type { DiaryEntry, DiaryEntryBlock } from "./diary-entry-types";
 
 import { loadXiaohongshuProjectionEntries } from "./xiaohongshu-memory";
+import { loadYtbProjectionEntries } from "./ytb-memory";
 import { loadWeverseProjectionEntries } from "./weverse-memory";
 import { getTwitterPrivateAccountContext, loadTwitterProjectionEntries } from "./twitter-storage";
 import { formatXiaohongshuShareForPrompt } from "./chat-share";
 import { loadInterviewMagazineProjectionEntries } from "./interview-magazine-memory";
-import { loadCoCreateProjectionEntries } from "./cocreate-memory";
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { renderUserNameMacro } from "./user-macro";
 import { loadChatOfflineProjectionEntries } from "./chat-offline-storage";
@@ -87,6 +86,20 @@ export function fitContextText(text: string, budget: number): string {
     return low ? text.slice(0, Math.ceil(low / 2)) + notice + text.slice(text.length - Math.floor(low / 2)) : "[内容超出本轮预算]";
 }
 
+/** Cut oldest ordinary records first; the submitted input may exceed the history budget on its own. */
+function keepBudgetedPromptPool<T extends { tokens: number; msgIdx?: number }>(
+    pool: T[], budget: number, history: ChatMessage[], protectedIds?: ReadonlySet<string>,
+): T[] {
+    if (budget <= 0) return pool;
+    let total = pool.reduce((sum, item) => sum + item.tokens, 0);
+    if (total <= budget) return pool;
+    return pool.filter(item => {
+        if (total <= budget || (item.msgIdx !== undefined && protectedIds?.has(history[item.msgIdx].id))) return true;
+        total -= item.tokens;
+        return false;
+    });
+}
+
 export type NativeTimelineEntry = {
     transient?: boolean;
     memoryEventGroup?: string;
@@ -94,8 +107,8 @@ export type NativeTimelineEntry = {
     dialogue?: RawDialogueRow;
     dialogueRows?: RawDialogueRow[];
     id: string;
-    sourceApp: "netflix" | "chat" | "sms" | "moments" | "story" | "vn" | "map" | "game" | "diary" | "xiaohongshu" | "weverse" | "twitter" | "interview_magazine" | "cocreate" | "checkphone" | "custom_app" | "worldline" | "phone";
-    sourceDetail?: "netflix" | "direct" | "sms" | "group" | "system" | "story" | "chat_offline" | "game" | "diary_entry" | "notewall" | "xiaohongshu" | "weverse" | "twitter" | "black_market_theater" | "interview_issue" | "interview_shared_issue" | "cocreate_project" | "checkphone" | "custom_app_event" | "worldline_event" | "worldline_shared_event" | "phone_call"; // chat sub-type: 1:1 vs group chat vs system note
+    sourceApp: "netflix" | "chat" | "sms" | "moments" | "story" | "vn" | "map" | "game" | "diary" | "xiaohongshu" | "weverse" | "ytb" | "twitter" | "interview_magazine" | "cocreate" | "checkphone" | "custom_app" | "worldline" | "phone";
+    sourceDetail?: "netflix" | "direct" | "sms" | "group" | "system" | "story" | "chat_offline" | "game" | "diary_entry" | "notewall" | "xiaohongshu" | "weverse" | "ytb" | "twitter" | "black_market_theater" | "interview_issue" | "interview_shared_issue" | "cocreate_project" | "checkphone" | "custom_app_event" | "worldline_event" | "worldline_shared_event" | "phone_call"; // chat sub-type: 1:1 vs group chat vs system note
     authorType?: "user" | "character" | "npc"; // who authored this entry
     postAuthorType?: "user" | "character"; // for moments: who owns the parent post
     sessionId?: string;
@@ -685,40 +698,7 @@ export function loadNativeTimeline(
         });
     }
 
-    // ── Black market theater projections ──
-    const theaterEntries: Array<{id:string;timestamp:string;content:string}> = [];
-    for (const theaterEntry of theaterEntries) {
-        entries.push({
-            id: theaterEntry.id,
-            sourceApp: "story",
-            sourceDetail: "black_market_theater",
-            timestamp: theaterEntry.timestamp,
-            content: formatStoredPromptEventContent(theaterEntry.content, {
-                label: "小剧场",
-                timestamp: theaterEntry.timestamp,
-                timeAware,
-                timestampOptions,
-            }),
-        });
-    }
-
-    // ── VN projections ──
-    const vnEntries = loadVnProjectionEntries(characterId, {
-        afterTimestamp: options?.afterTimestamp,
-    });
-    for (const vnEntry of vnEntries) {
-        entries.push({
-            id: vnEntry.id,
-            sourceApp: "vn",
-            timestamp: vnEntry.timestamp,
-            content: formatStoredPromptEventContent(vnEntry.content, {
-                label: "事件",
-                timestamp: vnEntry.timestamp,
-                timeAware,
-                timestampOptions,
-            }),
-        });
-    }
+    // Retired VN/theater apps retain legacy data, but no longer project new raw memory.
 
     // Adventure is an isolated instance: its summaries never enter main-world memory.
 
@@ -784,11 +764,16 @@ export function loadNativeTimeline(
         });
     }
 
-    // ── Weverse projections ──
     for (const item of loadNetflixProjectionEntries(characterId, options?.afterTimestamp)) {
         entries.push({ ...item, sourceApp: "netflix", sourceDetail: "netflix", authorType: "character" });
     }
 
+    for (const item of loadYtbProjectionEntries(characterId, options?.afterTimestamp)) {
+        entries.push({ ...item, id: item.id, sourceApp: "ytb", sourceDetail: "ytb", shared: item.shared, sourceKeys: item.sourceKeys, authorType: "character", timestamp: item.timestamp,
+            content: formatStoredPromptEventContent(item.content, { label: "Youtube", timestamp: item.timestamp, timeAware, timestampOptions }) });
+    }
+
+    // ── Weverse projections ──
     const weverseEntries = loadWeverseProjectionEntries(characterId, {
         afterTimestamp: options?.afterTimestamp,
     });
@@ -873,26 +858,7 @@ export function loadNativeTimeline(
         });
     }
 
-    // ── Co-create projections ──
-    const cocreateEntries = loadCoCreateProjectionEntries(characterId, {
-        afterTimestamp: options?.afterTimestamp,
-    });
-    for (const cocreateEntry of cocreateEntries) {
-        entries.push({
-            id: cocreateEntry.id,
-            sourceApp: "cocreate",
-            sourceDetail: "cocreate_project",
-            authorType: "character",
-            sessionId: cocreateEntry.sessionId,
-            timestamp: cocreateEntry.timestamp,
-            content: formatStoredPromptEventContent(cocreateEntry.content, {
-                label: "共创",
-                timestamp: cocreateEntry.timestamp,
-                timeAware,
-                timestampOptions,
-            }),
-        });
-    }
+    // Retired co-create app: preserve legacy records without injecting them.
 
     // ── Custom app timeline events ──
     for (const message of loadLysn().messages.filter(message => message.characterId === characterId && message.sender === "artist" && message.kind !== "notice" && !message.opener && Number.isFinite(message.createdAt)).slice(-40)) {
@@ -984,7 +950,7 @@ export function loadNativeTimeline(
 }
 
 // Fixed order — lower = further from LLM output (appears higher in prompt)
-const FEATURE_ORDER: Record<string, number> = { map: 0, game: 0.5, moments: 1, xiaohongshu: 1.5, weverse: 1.6, netflix: 1.605, twitter: 1.65, checkphone: 1.7, story: 2, vn: 2, theater: 2.2, interview: 2.35, cocreate: 2.4, diary_entry: 2.45, notewall: 2.5, custom_app: 2.6, worldline: 2.7, phone: 2.8, group_chat: 3, sms: 3.7, chat: 4 };
+const FEATURE_ORDER: Record<string, number> = { map: 0, game: 0.5, moments: 1, xiaohongshu: 1.5, weverse: 1.6, netflix: 1.605, ytb: 1.61, twitter: 1.65, checkphone: 1.7, story: 2, vn: 2, theater: 2.2, interview: 2.35, cocreate: 2.4, diary_entry: 2.45, notewall: 2.5, custom_app: 2.6, worldline: 2.7, phone: 2.8, group_chat: 3, sms: 3.7, chat: 4 };
 // Map appId → XML tag name for the "current feature" wrapper
 const FEATURE_TAG: Record<string, string> = {
     chat: "recent_chat",
@@ -999,6 +965,7 @@ const FEATURE_TAG: Record<string, string> = {
     xiaohongshu: "recent_xiaohongshu",
     weverse: "recent_weverse",
     netflix: "recent_netflix",
+    ytb: "recent_youtube",
     twitter: "recent_twitter",
     checkphone: "recent_checkphone",
     interview_magazine: "recent_interview",
@@ -1135,6 +1102,7 @@ export function prepareShortTermContext(
         promptTimestampOptions?: PromptTimestampOptions;
         /** Optional per-call cap. SMS uses this to keep short-message history lean even when global memory budgets are very large. */
         tokenBudgetOverride?: number;
+        protectedOnlineInputIds?: ReadonlySet<string>;
     },
 ): {
     recentBlocks: RecentBlock[];
@@ -1164,7 +1132,9 @@ export function prepareShortTermContext(
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
     const budget = options?.tokenBudgetOverride ?? memConfig.shortTermTokenBudget;
     const currentTag = getFeatureTag(appId);
-    const history = (options?.history ?? []).filter(m => !options?.beforeTimestamp || m.createdAt <= options.beforeTimestamp).map(m => ({...m, content: fitContextText(m.content, budget > 0 ? Math.max(1,budget - 4) : 0)}));
+    const protectedIds = options?.protectedOnlineInputIds;
+    const history = (options?.history ?? []).filter(m => !options?.beforeTimestamp || m.createdAt <= options.beforeTimestamp)
+        .map(m => ({ ...m, content: protectedIds?.has(m.id) ? m.content : fitContextText(m.content, budget > 0 ? Math.max(1,budget - 4) : 0) }));
     const suppliedIds = new Set([...history.map(m => m.id), ...(options?.excludeEntryIds || [])]);
     timeline = timeline.filter(e => !suppliedIds.has(e.id));
     const characterName = loadCharacters().find(c => c.id === characterId)?.name ?? "角色";
@@ -1227,8 +1197,11 @@ export function prepareShortTermContext(
         raw.push({ tag: "recent_xiaohongshu", order: FEATURE_ORDER.xiaohongshu, entries: xiaohongshuEntries });
     }
 
+    const youtubeEntries = timeline.filter(e => e.sourceApp === "ytb");
+    if (youtubeEntries.length) raw.push({ tag: "recent_youtube", order: FEATURE_ORDER.ytb, entries: youtubeEntries });
     const netflixTimelineEntries = timeline.filter(e => e.sourceApp === "netflix");
     if (netflixTimelineEntries.length) raw.push({ tag: "recent_netflix", order: FEATURE_ORDER.netflix, entries: netflixTimelineEntries });
+
     const weverseTimelineEntries = timeline.filter(e => e.sourceApp === "weverse");
     if (weverseTimelineEntries.length > 0) {
         raw.push({ tag: "recent_weverse", order: FEATURE_ORDER.weverse, entries: weverseTimelineEntries });
@@ -1339,21 +1312,12 @@ export function prepareShortTermContext(
 
     pool.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
-    // Truncate from oldest until within budget
-    let total = pool.reduce((sum, p) => sum + p.tokens, 0);
-    let startIdx = 0;
-    if (budget > 0) {
-        while (total > budget && startIdx < pool.length) {
-            total -= pool[startIdx].tokens;
-            startIdx++;
-        }
-    }
+    const survivingPool = keepBudgetedPromptPool(pool, budget, history, protectedIds);
 
     // Determine survivors
     const survivingEntryIds = new Set<string>();
     const survivingMsgIndices = new Set<number>();
-    for (let i = startIdx; i < pool.length; i++) {
-        const p = pool[i];
+    for (const p of survivingPool) {
         if (p.kind === "entry") survivingEntryIds.add(p.entryId);
         else survivingMsgIndices.add(p.msgIdx);
     }
@@ -1387,8 +1351,7 @@ export function prepareShortTermContext(
     }
 
     const unifiedRecentItems: UnifiedRecentItem[] = [];
-    for (let i = startIdx; i < pool.length; i++) {
-        const item = pool[i];
+    for (const item of survivingPool) {
         if (item.kind === "entry") {
             const meta = entryMeta.get(item.entryId);
             if (!meta) continue;
@@ -1431,6 +1394,8 @@ export function prepareGroupShortTermContext(
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
         includeNativeToolHistory?: boolean;
+        tokenBudgetOverride?: number;
+        protectedOnlineInputIds?: ReadonlySet<string>;
         excludeEntryIds?:string[];
         timeAware?: boolean;
         promptTimestampOptions?: PromptTimestampOptions;
@@ -1477,7 +1442,8 @@ export function prepareGroupShortTermContext(
     ].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const wbActivationContext = activationPool.slice(-10).map(item => item.content).join("\n");
 
-    const budget = memConfig.shortTermTokenBudget;
+    const budget = options?.tokenBudgetOverride ?? memConfig.shortTermTokenBudget;
+    const protectedIds = options?.protectedOnlineInputIds;
 
     const raw: { tag: string; order: number; entries: NativeTimelineEntry[] }[] = [];
 
@@ -1526,8 +1492,11 @@ export function prepareGroupShortTermContext(
         raw.push({ tag: "recent_xiaohongshu", order: FEATURE_ORDER.xiaohongshu, entries: xiaohongshuEntries });
     }
 
+    const youtubeEntries = timeline.filter(e => e.sourceApp === "ytb");
+    if (youtubeEntries.length) raw.push({ tag: "recent_youtube", order: FEATURE_ORDER.ytb, entries: youtubeEntries });
     const netflixTimelineEntries = timeline.filter(e => e.sourceApp === "netflix");
     if (netflixTimelineEntries.length) raw.push({ tag: "recent_netflix", order: FEATURE_ORDER.netflix, entries: netflixTimelineEntries });
+
     const weverseTimelineEntries = timeline.filter(e => e.sourceApp === "weverse");
     if (weverseTimelineEntries.length > 0) {
         raw.push({ tag: "recent_weverse", order: FEATURE_ORDER.weverse, entries: weverseTimelineEntries });
@@ -1620,18 +1589,10 @@ export function prepareGroupShortTermContext(
 
     pool.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
-    let total = pool.reduce((sum, item) => sum + item.tokens, 0);
-    let startIdx = 0;
-    if (budget > 0) {
-        while (total > budget && startIdx < pool.length) {
-            total -= pool[startIdx].tokens;
-            startIdx++;
-        }
-    }
+    const survivingPool = keepBudgetedPromptPool(pool, budget, history, protectedIds);
 
     const survivingMsgIndices = new Set<number>();
-    for (let i = startIdx; i < pool.length; i++) {
-        const item = pool[i];
+    for (const item of survivingPool) {
         if (item.kind === "history") {
             survivingMsgIndices.add(item.msgIdx);
         }
@@ -1646,8 +1607,7 @@ export function prepareGroupShortTermContext(
     });
 
     const unifiedRecentItems: UnifiedRecentItem[] = [];
-    for (let i = startIdx; i < pool.length; i++) {
-        const item = pool[i];
+    for (const item of survivingPool) {
         if (item.kind === "entry") {
             const entry = entryMeta.get(item.entryId);
             if (!entry) continue;
@@ -1662,6 +1622,7 @@ export function prepareGroupShortTermContext(
                                 entry.sourceApp === "xiaohongshu" ? "recent_xiaohongshu" :
                                     entry.sourceApp === "weverse" ? "recent_weverse" :
                                     entry.sourceApp === "netflix" ? "recent_netflix" :
+                                    entry.sourceApp === "ytb" ? "recent_youtube" :
                                     entry.sourceApp === "twitter" ? "recent_twitter" :
                                     entry.sourceApp === "checkphone" ? "recent_checkphone" :
                                         entry.sourceApp === "sms" ? "recent_sms" :
@@ -1722,3 +1683,5 @@ export function formatTimelineForSummarization(
         count: entries.length,
     };
 }
+
+
